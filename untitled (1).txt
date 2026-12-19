@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Light Hunters AR — 2-Player Camera Laser Tag</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+
+    :root {
+      --p1: #00f0ff;
+      --p2: #ff2e93;
+      --accent: #a855f7;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050814;
+      color: #f8fafc;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+
+    #game-root {
+      position: relative;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #111c3d 0%, #050814 70%);
+    }
+
+    #camera-feed {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 1;
+      opacity: 0;
+      transition: opacity 0.4s ease;
+    }
+
+    #camera-feed.active {
+      opacity: 1;
+    }
+
+    #ar-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      display: block;
+    }
+
+    #sampler-canvas {
+      display: none;
+    }
+
+    .hud-glass {
+      background: rgba(5, 10, 26, 0.62);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .neon-cyan {
+      box-shadow: 0 0 18px rgba(0, 240, 255, 0.35), inset 0 0 12px rgba(0, 240, 255, 0.15);
+    }
+
+    .neon-pink {
+      box-shadow: 0 0 18px rgba(255, 46, 147, 0.35), inset 0 0 12px rgba(255, 46, 147, 0.15);
+    }
+
+    .fire-btn {
+      background: radial-gradient(circle at 35% 30%, #38f9ff 0%, #00a2ff 45%, #0038ff 100%);
+      box-shadow: 0 0 28px rgba(0, 240, 255, 0.55), inset 0 0 16px rgba(255, 255, 255, 0.45);
+      transition: transform 0.08s ease, box-shadow 0.08s ease;
+    }
+
+    .fire-btn.p2-theme {
+      background: radial-gradient(circle at 35% 30%, #ff7ec3 0%, #ff2e93 45%, #9d174d 100%);
+      box-shadow: 0 0 28px rgba(255, 46, 147, 0.55), inset 0 0 16px rgba(255, 255, 255, 0.45);
+    }
+
+    .fire-btn:active {
+      transform: scale(0.91);
+    }
+
+    .hit-flash {
+      animation: flashHit 0.22s ease-out;
+    }
+
+    @keyframes flashHit {
+      0% { opacity: 0.7; }
+      100% { opacity: 0; }
+    }
+
+    .damage-flash {
+      animation: flashDamage 0.3s ease-out;
+    }
+
+    @keyframes flashDamage {
+      0% { opacity: 0.75; }
+      100% { opacity: 0; }
+    }
+
+    .screen-shake {
+      animation: shake 0.18s linear;
+    }
+
+    @keyframes shake {
+      0% { transform: translate(0, 0); }
+      25% { transform: translate(-5px, 3px); }
+      50% { transform: translate(5px, -3px); }
+      75% { transform: translate(-3px, -2px); }
+      100% { transform: translate(0, 0); }
+    }
+
+    .scanlines {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        0deg,
+        rgba(255, 255, 255, 0.025) 0px,
+        rgba(255, 255, 255, 0.025) 1px,
+        transparent 1px,
+        transparent 4px
+      );
+    }
+
+    .reticle-ring {
+      transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+
+    .reticle-locked {
+      transform: scale(0.84) rotate(45deg);
+      border-color: #22c55e !important;
+      box-shadow: 0 0 24px rgba(34, 197, 94, 0.75);
+    }
+  </style>
+</head>
+<body>
+  <div id="game-root">
+    <!-- Live Camera Feed -->
+    <video id="camera-feed" autoplay playsinline muted></video>
+
+    <!-- Main AR Effects Canvas -->
+    <canvas id="ar-canvas"></canvas>
+
+    <!-- Hidden Canvas for Crosshair Color Sampling -->
+    <canvas id="sampler-canvas" width="64" height="64"></canvas>
+
+    <!-- Subtle AR Scanlines -->
+    <div class="scanlines"></div>
+
+    <!-- Flash Overlays -->
+    <div id="hit-overlay" class="pointer-events-none absolute inset-0 z-10 opacity-0" style="background: radial-gradient(circle, rgba(34,197,94,0.35), transparent 65%);"></div>
+    <div id="damage-overlay" class="pointer-events-none absolute inset-0 z-10 opacity-0" style="background: radial-gradient(circle, transparent 40%, rgba(239,68,68,0.72) 100%);"></div>
+
+    <!-- ==================== MENU OVERLAY ==================== -->
+    <div id="menu-screen" class="absolute inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md">
+      <div class="w-full max-w-md rounded-3xl hud-glass neon-cyan p-5 sm:p-6 space-y-5">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="inline-flex items-center gap-2 rounded-full bg-cyan-500/15 border border-cyan-400/30 px-3 py-1 text-[11px] font-semibold tracking-wider text-cyan-300 uppercase">
+              <span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
+              <span id="txt-badge">AR Camera Laser Tag</span>
+            </div>
+            <h1 class="mt-2 text-3xl font-black tracking-tight bg-gradient-to-r from-cyan-300 via-white to-pink-400 bg-clip-text text-transparent">
+              LIGHT HUNTERS AR
+            </h1>
+            <p id="txt-subtitle" class="text-xs sm:text-sm text-slate-300 mt-1">
+              Turn your Android camera into a 2-player laser blaster arena.
+            </p>
+          </div>
+          <button id="btn-lang" class="shrink-0 rounded-xl px-3 py-1.5 text-xs font-bold bg-white/10 hover:bg-white/20 border border-white/15 transition">
+            اردو
+          </button>
+        </div>
+
+        <!-- Mode Select -->
+        <div class="grid grid-cols-2 gap-2.5">
+          <button id="mode-duel" class="mode-card rounded-2xl p-3 text-left border-2 border-cyan-400 bg-cyan-500/15 transition">
+            <div class="text-lg">⚔️</div>
+            <div id="txt-mode-duel" class="text-sm font-bold text-white mt-0.5">2-Player Duel</div>
+            <div id="txt-mode-duel-desc" class="text-[11px] text-cyan-100/80 leading-tight mt-0.5">P1 vs P2 rounds</div>
+          </button>
+          <button id="mode-bot" class="mode-card rounded-2xl p-3 text-left border border-white/15 bg-white/5 hover:bg-white/10 transition">
+            <div class="text-lg">🎯</div>
+            <div id="txt-mode-bot" class="text-sm font-bold text-white mt-0.5">AR Target Hunt</div>
+            <div id="txt-mode-bot-desc" class="text-[11px] text-slate-300 leading-tight mt-0.5">Solo camera practice</div>
+          </button>
+        </div>
+
+        <!-- Target Shirt / Vest Color Detection -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span id="txt-target-color" class="font-semibold text-slate-200">Target Lock Color (Camera)</span>
+            <span id="selected-color-label" class="font-bold text-pink-400">Pink / Magenta</span>
+          </div>
+          <div class="grid grid-cols-4 gap-2">
+            <button data-color="pink" class="color-btn rounded-xl py-2 text-xs font-bold border-2 border-white bg-pink-500/80 text-white transition">Pink</button>
+            <button data-color="red" class="color-btn rounded-xl py-2 text-xs font-bold border border-white/20 bg-red-500/75 text-white transition">Red</button>
+            <button data-color="green" class="color-btn rounded-xl py-2 text-xs font-bold border border-white/20 bg-emerald-500/75 text-white transition">Green</button>
+            <button data-color="blue" class="color-btn rounded-xl py-2 text-xs font-bold border border-white/20 bg-cyan-500/75 text-white transition">Blue</button>
+          </div>
+        </div>
+
+        <!-- Match Settings -->
+        <div class="grid grid-cols-2 gap-2.5 text-xs">
+          <div class="rounded-2xl bg-white/5 border border-white/10 p-2.5">
+            <div id="txt-duration-label" class="text-slate-400 mb-1.5">Round Time</div>
+            <div class="flex gap-1">
+              <button data-time="45" class="time-btn flex-1 rounded-lg py-1 font-bold bg-white/10 hover:bg-white/20">45s</button>
+              <button data-time="60" class="time-btn flex-1 rounded-lg py-1 font-bold bg-cyan-500 text-slate-950">60s</button>
+              <button data-time="90" class="time-btn flex-1 rounded-lg py-1 font-bold bg-white/10 hover:bg-white/20">90s</button>
+            </div>
+          </div>
+          <div class="rounded-2xl bg-white/5 border border-white/10 p-2.5">
+            <div id="txt-camera-label" class="text-slate-400 mb-1.5">Camera Source</div>
+            <button id="btn-menu-cam" class="w-full rounded-lg py-1 font-bold bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/35 transition">
+              Rear Camera
+            </button>
+          </div>
+        </div>
+
+        <button id="btn-start" class="w-full rounded-2xl py-3.5 text-base font-black tracking-wide uppercase bg-gradient-to-r from-cyan-400 via-sky-400 to-pink-500 text-slate-950 shadow-lg shadow-cyan-500/25 hover:brightness-110 active:scale-[0.98] transition">
+          Launch AR Match
+        </button>
+
+        <p id="txt-tip" class="text-[11px] text-center text-slate-400 leading-relaxed">
+          If camera access is blocked or unavailable, the game runs in Simulated AR Arena mode automatically.
+        </p>
+      </div>
+    </div>
+
+    <!-- ==================== HUD OVERLAY ==================== -->
+    <div id="hud" class="hidden absolute inset-0 z-20 flex flex-col justify-between p-3 sm:p-4 pointer-events-none">
+      <!-- Top Bar -->
+      <div class="flex items-start justify-between gap-2">
+        <!-- Player 1 Status -->
+        <div id="p1-card" class="hud-glass neon-cyan rounded-2xl p-2.5 w-[38%] max-w-[190px] pointer-events-auto">
+          <div class="flex items-center justify-between text-[11px] font-bold">
+            <span class="text-cyan-300">P1 BLUE</span>
+            <span id="p1-hp-text" class="text-white">100</span>
+          </div>
+          <div class="w-full h-2.5 bg-slate-800/90 rounded-full overflow-hidden mt-1 border border-cyan-400/20">
+            <div id="p1-hp-bar" class="h-full bg-gradient-to-r from-cyan-400 to-sky-500 transition-all duration-150" style="width: 100%"></div>
+          </div>
+          <div class="flex items-center justify-between mt-1.5 text-[10px] text-slate-300">
+            <span id="txt-score-p1">SCORE</span>
+            <span id="p1-score" class="font-black text-cyan-200 text-xs">0</span>
+          </div>
+        </div>
+
+        <!-- Center Timer & Mode -->
+        <div class="hud-glass rounded-2xl px-3 py-2 text-center pointer-events-auto">
+          <div id="timer-display" class="text-xl sm:text-2xl font-black tabular-nums leading-none text-white">01:00</div>
+          <div id="turn-badge" class="text-[10px] font-bold tracking-wider uppercase text-cyan-300 mt-1">P1 TURN</div>
+          <div class="flex items-center justify-center gap-1.5 mt-1.5">
+            <button id="btn-mute" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-xs flex items-center justify-center" title="Sound">🔊</button>
+            <button id="btn-cam-toggle" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-xs flex items-center justify-center" title="Switch Camera">📷</button>
+            <button id="btn-pause" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-xs flex items-center justify-center" title="Pause">⏸</button>
+          </div>
+        </div>
+
+        <!-- Player 2 / Bot Status -->
+        <div id="p2-card" class="hud-glass neon-pink rounded-2xl p-2.5 w-[38%] max-w-[190px] pointer-events-auto">
+          <div class="flex items-center justify-between text-[11px] font-bold">
+            <span id="p2-name" class="text-pink-300">P2 PINK</span>
+            <span id="p2-hp-text" class="text-white">100</span>
+          </div>
+          <div class="w-full h-2.5 bg-slate-800/90 rounded-full overflow-hidden mt-1 border border-pink-400/20">
+            <div id="p2-hp-bar" class="h-full bg-gradient-to-r from-pink-500 to-rose-500 transition-all duration-150" style="width: 100%"></div>
+          </div>
+          <div class="flex items-center justify-between mt-1.5 text-[10px] text-slate-300">
+            <span id="txt-score-p2">SCORE</span>
+            <span id="p2-score" class="font-black text-pink-200 text-xs">0</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Status Toast -->
+      <div id="toast" class="self-center hud-glass rounded-full px-4 py-1.5 text-xs font-bold text-white opacity-0 transition-opacity duration-200">
+        Ready
+      </div>
+
+      <!-- Center AR Crosshair -->
+      <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <div class="relative flex items-center justify-center">
+          <div id="reticle" class="reticle-ring w-20 h-20 sm:w-24 sm:h-24 rounded-full border-2 border-cyan-400/80 flex items-center justify-center">
+            <div class="w-2 h-2 rounded-full bg-cyan-300 shadow-[0_0_10px_#00f0ff]"></div>
+          </div>
+          <div class="absolute w-28 h-[1.5px] bg-cyan-300/35"></div>
+          <div class="absolute h-28 w-[1.5px] bg-cyan-300/35"></div>
+          <div id="lock-label" class="absolute -bottom-7 rounded-full px-2.5 py-0.5 text-[10px] font-black tracking-widest uppercase bg-slate-950/75 border border-white/15 text-slate-300">
+            SCANNING
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Blaster Controls -->
+      <div class="flex items-end justify-between gap-2 pb-1">
+        <!-- Left: Ammo & Reload + Calibrate -->
+        <div class="flex flex-col gap-2 pointer-events-auto">
+          <div class="hud-glass rounded-2xl px-3 py-2 min-w-[116px]">
+            <div class="flex items-center justify-between text-[10px] font-bold text-slate-300">
+              <span id="txt-ammo">AMMO</span>
+              <span id="ammo-text" class="text-white text-xs">12 / 12</span>
+            </div>
+            <div id="ammo-pips" class="flex gap-0.5 mt-1.5"></div>
+          </div>
+          <div class="flex gap-1.5">
+            <button id="btn-reload" class="hud-glass rounded-xl px-3 py-2 text-xs font-bold text-amber-300 hover:bg-white/15 active:scale-95 transition">
+              ↻ <span id="txt-reload">Reload</span>
+            </button>
+            <button id="btn-calibrate" class="hud-glass rounded-xl px-2.5 py-2 text-xs font-bold text-emerald-300 hover:bg-white/15 active:scale-95 transition" title="Sample target color inside crosshair">
+              🎨
+            </button>
+          </div>
+        </div>
+
+        <!-- Center: Big Fire Button -->
+        <div class="flex flex-col items-center pointer-events-auto">
+          <button id="btn-fire" class="fire-btn w-20 h-20 sm:w-24 sm:h-24 rounded-full border-4 border-white/60 flex flex-col items-center justify-center text-white font-black tracking-wider">
+            <span class="text-lg leading-none">⚡</span>
+            <span id="txt-fire" class="text-xs mt-1">FIRE</span>
+          </button>
+          <span class="text-[10px] text-slate-300/80 mt-1 hidden sm:block">SPACE / TAP</span>
+        </div>
+
+        <!-- Right: Shield & Switch Turn -->
+        <div class="flex flex-col items-end gap-2 pointer-events-auto">
+          <div class="hud-glass rounded-2xl px-3 py-2 min-w-[116px]">
+            <div class="flex items-center justify-between text-[10px] font-bold text-slate-300">
+              <span id="txt-shield">SHIELD</span>
+              <span id="shield-text" class="text-emerald-300 text-xs">100%</span>
+            </div>
+            <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mt-1.5">
+              <div id="shield-bar" class="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-150" style="width: 100%"></div>
+            </div>
+          </div>
+          <div class="flex gap-1.5">
+            <button id="btn-shield" class="hud-glass rounded-xl px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-white/15 active:scale-95 transition">
+              🛡️ <span id="txt-shield-btn">Shield</span>
+            </button>
+            <button id="btn-switch" class="hud-glass rounded-xl px-2.5 py-2 text-xs font-bold text-pink-300 hover:bg-white/15 active:scale-95 transition">
+              ⇄
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== PAUSE MODAL ==================== -->
+    <div id="pause-screen" class="hidden absolute inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md">
+      <div class="w-full max-w-xs rounded-3xl hud-glass p-6 text-center space-y-4">
+        <h2 id="txt-paused" class="text-2xl font-black text-white">PAUSED</h2>
+        <div id="cam-status-note" class="text-xs text-slate-300">Camera: Checking...</div>
+        <button id="btn-resume" class="w-full rounded-2xl py-3 font-black bg-cyan-400 text-slate-950 hover:brightness-110 transition">Resume</button>
+        <button id="btn-restart" class="w-full rounded-2xl py-3 font-bold bg-white/10 hover:bg-white/20 text-white transition">Restart Match</button>
+        <button id="btn-home" class="w-full rounded-2xl py-2.5 font-semibold text-sm text-slate-300 hover:text-white transition">Main Menu</button>
+      </div>
+    </div>
+
+    <!-- ==================== ROUND HANDOFF MODAL (2P) ==================== -->
+    <div id="handoff-screen" class="hidden absolute inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
+      <div class="w-full max-w-sm rounded-3xl hud-glass neon-pink p-6 text-center space-y-4">
+        <div class="text-4xl">📱</div>
+        <h2 id="handoff-title" class="text-2xl font-black text-pink-300">PLAYER 2 TURN</h2>
+        <p id="handoff-desc" class="text-sm text-slate-200">Pass the phone to Player 2 and tap Ready to start their AR hunting turn.</p>
+        <div class="rounded-2xl bg-white/5 border border-white/10 p-3 flex justify-around text-xs">
+          <div>
+            <div class="text-cyan-300 font-bold">P1</div>
+            <div id="handoff-p1" class="text-lg font-black">0</div>
+          </div>
+          <div>
+            <div class="text-pink-300 font-bold">P2</div>
+            <div id="handoff-p2" class="text-lg font-black">0</div>
+          </div>
+        </div>
+        <button id="btn-handoff-ready" class="w-full rounded-2xl py-3.5 font-black bg-gradient-to-r from-pink-500 to-cyan-400 text-slate-950 hover:brightness-110 transition">
+          I'm Ready — Start Turn
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== GAME OVER MODAL ==================== -->
+    <div id="gameover-screen" class="hidden absolute inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
+      <div class="w-full max-w-sm rounded-3xl hud-glass neon-cyan p-6 text-center space-y-4">
+        <div class="text-5xl">🏆</div>
+        <h2 id="winner-title" class="text-2xl font-black text-white">PLAYER 1 WINS!</h2>
+        <div class="grid grid-cols-2 gap-3 text-center">
+          <div class="rounded-2xl bg-cyan-500/10 border border-cyan-400/30 p-3">
+            <div class="text-xs font-bold text-cyan-300">P1 BLUE</div>
+            <div id="final-p1-score" class="text-2xl font-black text-white mt-0.5">0</div>
+            <div id="final-p1-hp" class="text-[11px] text-slate-300">HP: 100</div>
+          </div>
+          <div class="rounded-2xl bg-pink-500/10 border border-pink-400/30 p-3">
+            <div id="final-p2-label" class="text-xs font-bold text-pink-300">P2 PINK</div>
+            <div id="final-p2-score" class="text-2xl font-black text-white mt-0.5">0</div>
+            <div id="final-p2-hp" class="text-[11px] text-slate-300">HP: 100</div>
+          </div>
+        </div>
+        <div class="text-xs text-slate-300">
+          <span id="tx
